@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { RefreshCw, Settings, TrendingUp, TrendingDown } from 'lucide-react';
+import { RefreshCw, Settings } from 'lucide-react';
 
 const DEMO_DATA = {
   vix: 20.5,
@@ -49,12 +49,6 @@ function normalize(value, min, max, invert = false) {
   if (value === null || value === undefined) return 50;
   const clamped = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
   return invert ? 100 - clamped : clamped;
-}
-
-function addNoise(value, percent = 0.02) {
-  if (value === null || value === undefined) return value;
-  const noise = (Math.random() - 0.5) * 2 * percent;
-  return value * (1 + noise);
 }
 
 function Gauge({ value }) {
@@ -146,6 +140,7 @@ function CategoryCard({ title, score, metrics, ranges, onRangeChange, simulation
 }
 
 export default function Home() {
+  const [mounted, setMounted] = useState(false);
   const [liveData, setLiveData] = useState(null);
   const [simData, setSimData] = useState({});
   const [simulation, setSimulation] = useState(false);
@@ -155,16 +150,26 @@ export default function Home() {
   const [ranges, setRanges] = useState(DEFAULT_RANGES);
   const [lastKnownValues, setLastKnownValues] = useState({});
 
+  // Set mounted flag after client-side mount
   useEffect(() => {
-    const stored = localStorage.getItem('mffi_ranges');
-    if (stored) {
-      try {
-        setRanges({ ...DEFAULT_RANGES, ...JSON.parse(stored) });
-      } catch (e) {
-        console.error('Failed to load ranges from localStorage', e);
-      }
-    }
+    setMounted(true);
   }, []);
+
+  // Load ranges from localStorage after mount
+  useEffect(() => {
+    if (!mounted) return;
+    if (typeof window === 'undefined') return;
+    
+    try {
+      const stored = localStorage.getItem('mffi_ranges');
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        setRanges({ ...DEFAULT_RANGES, ...parsed });
+      }
+    } catch (e) {
+      console.error('Failed to load ranges from localStorage', e);
+    }
+  }, [mounted]);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -175,26 +180,30 @@ export default function Home() {
       setLastUpdated(result.timestamp);
       
       // Update last known values for null data points
-      const newLastKnown = { ...lastKnownValues };
-      Object.keys(result.data).forEach((key) => {
-        if (result.data[key] !== null) {
-          newLastKnown[key] = result.data[key];
-        }
+      setLastKnownValues(prev => {
+        const newLastKnown = { ...prev };
+        Object.keys(result.data).forEach((key) => {
+          if (result.data[key] !== null) {
+            newLastKnown[key] = result.data[key];
+          }
+        });
+        return newLastKnown;
       });
-      setLastKnownValues(newLastKnown);
     } catch (error) {
       console.error('Failed to fetch data:', error);
     } finally {
       setLoading(false);
     }
-  }, [lastKnownValues]);
+  }, []);
 
   useEffect(() => {
+    if (!mounted) return;
     fetchData();
     const interval = setInterval(fetchData, 60000);
     return () => clearInterval(interval);
-  }, [fetchData]);
+  }, [mounted, fetchData]);
 
+  // Get value without noise for SSR stability
   const getValue = useCallback((key) => {
     if (simulation && simData[key] !== undefined) {
       return simData[key];
@@ -203,9 +212,10 @@ export default function Home() {
       return liveData[key];
     }
     if (lastKnownValues[key] !== undefined) {
-      return addNoise(lastKnownValues[key]);
+      return lastKnownValues[key];
     }
-    return addNoise(DEMO_DATA[key]);
+    // Return stable DEMO_DATA value (no noise during render)
+    return DEMO_DATA[key] !== undefined ? DEMO_DATA[key] : null;
   }, [simulation, simData, liveData, lastKnownValues]);
 
   const calculateScore = useCallback(() => {
@@ -285,7 +295,15 @@ export default function Home() {
       [key]: { ...ranges[key], [field]: parseFloat(value) },
     };
     setRanges(newRanges);
-    localStorage.setItem('mffi_ranges', JSON.stringify(newRanges));
+    
+    // Only access localStorage after mount
+    if (mounted && typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('mffi_ranges', JSON.stringify(newRanges));
+      } catch (e) {
+        console.error('Failed to save ranges to localStorage', e);
+      }
+    }
   };
 
   const volatilityMetrics = [
@@ -471,4 +489,3 @@ export default function Home() {
     </div>
   );
 }
-
