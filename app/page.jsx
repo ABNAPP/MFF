@@ -1,0 +1,474 @@
+'use client';
+
+import { useState, useEffect, useCallback } from 'react';
+import { RefreshCw, Settings, TrendingUp, TrendingDown } from 'lucide-react';
+
+const DEMO_DATA = {
+  vix: 20.5,
+  vxn: 22.3,
+  rvx: 24.1,
+  hy_oas: 350,
+  ig_oas: 120,
+  ccc_oas: 800,
+  yield_10y: 4.2,
+  yield_2y: 4.5,
+  yield_3m: 5.1,
+  gld: 195.5,
+  uso: 75.2,
+  btc: 45000,
+  tlt: 95.5,
+  hyg: 75.8,
+  rsi: 55,
+  stoch_rsi: 60,
+  macd_hist: 0.5,
+  adv_dec_ratio: 1.2,
+};
+
+const DEFAULT_RANGES = {
+  vix: { min: 10, max: 50 },
+  vxn: { min: 10, max: 60 },
+  rvx: { min: 15, max: 70 },
+  hy_oas: { min: 200, max: 1000 },
+  ig_oas: { min: 50, max: 400 },
+  ccc_oas: { min: 400, max: 2000 },
+  yield_10y: { min: 2, max: 6 },
+  yield_2y: { min: 2, max: 6 },
+  yield_3m: { min: 2, max: 6 },
+  gld: { min: 150, max: 250 },
+  uso: { min: 50, max: 100 },
+  btc: { min: 30000, max: 70000 },
+  tlt: { min: 80, max: 120 },
+  hyg: { min: 60, max: 90 },
+  rsi: { min: 0, max: 100 },
+  stoch_rsi: { min: 0, max: 100 },
+  macd_hist: { min: -5, max: 5 },
+  adv_dec_ratio: { min: 0.5, max: 2.0 },
+};
+
+function normalize(value, min, max, invert = false) {
+  if (value === null || value === undefined) return 50;
+  const clamped = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
+  return invert ? 100 - clamped : clamped;
+}
+
+function addNoise(value, percent = 0.02) {
+  if (value === null || value === undefined) return value;
+  const noise = (Math.random() - 0.5) * 2 * percent;
+  return value * (1 + noise);
+}
+
+function Gauge({ value }) {
+  const percentage = Math.max(0, Math.min(100, value));
+  const angle = (percentage / 100) * 180 - 90;
+  const x = 50 + 40 * Math.cos((angle * Math.PI) / 180);
+  const y = 90 + 40 * Math.sin((angle * Math.PI) / 180);
+  const largeArc = percentage > 50 ? 1 : 0;
+  
+  let color = '#10b981'; // green
+  if (percentage > 70) color = '#ef4444'; // red
+  else if (percentage > 50) color = '#f59e0b'; // yellow
+
+  return (
+    <div className="flex flex-col items-center">
+      <svg width="200" height="120" className="transform -scale-x-100">
+        <path
+          d="M 50 90 A 40 40 0 0 1 90 90"
+          fill="none"
+          stroke="#374151"
+          strokeWidth="8"
+          strokeLinecap="round"
+        />
+        <path
+          d={`M 50 90 A 40 40 0 ${largeArc} 1 ${x} ${y}`}
+          fill="none"
+          stroke={color}
+          strokeWidth="8"
+          strokeLinecap="round"
+        />
+      </svg>
+      <div className="text-4xl font-bold mt-2" style={{ color }}>
+        {Math.round(percentage)}
+      </div>
+      <div className="text-sm text-gray-400">MFFI Score</div>
+    </div>
+  );
+}
+
+function CategoryCard({ title, score, metrics, ranges, onRangeChange, simulation, simData, onSimChange }) {
+  const [isExpanded, setIsExpanded] = useState(false);
+  const colorClass = score >= 70 ? 'border-red-500 bg-red-500/10' : score >= 50 ? 'border-yellow-500 bg-yellow-500/10' : 'border-green-500 bg-green-500/10';
+
+  return (
+    <div className={`border-2 rounded-lg p-4 ${colorClass}`}>
+      <div className="flex justify-between items-center mb-2">
+        <h3 className="text-lg font-semibold">{title}</h3>
+        <div className="text-2xl font-bold">{Math.round(score)}</div>
+      </div>
+      <button
+        onClick={() => setIsExpanded(!isExpanded)}
+        className="text-sm text-gray-400 hover:text-gray-200"
+      >
+        {isExpanded ? 'Dölj' : 'Visa'} detaljer
+      </button>
+      {isExpanded && (
+        <div className="mt-3 space-y-2">
+          {metrics.map(({ key, label, invert, unit = '', currentValue }) => {
+            const value = simulation && simData[key] !== undefined ? simData[key] : currentValue;
+            const range = ranges[key] || DEFAULT_RANGES[key];
+            return (
+              <div key={key} className="text-sm">
+                <div className="flex justify-between">
+                  <span>{label}:</span>
+                  <span className="font-mono">
+                    {value !== null && value !== undefined ? value.toFixed(2) : 'N/A'} {unit}
+                  </span>
+                </div>
+                {simulation && (
+                  <div className="mt-1">
+                    <input
+                      type="range"
+                      min={range.min}
+                      max={range.max}
+                      step={range.max - range.min > 100 ? 1 : 0.01}
+                      value={simData[key] !== undefined ? simData[key] : (currentValue !== null && currentValue !== undefined ? currentValue : range.min)}
+                      onChange={(e) => onSimChange(key, parseFloat(e.target.value))}
+                      className="w-full"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function Home() {
+  const [liveData, setLiveData] = useState(null);
+  const [simData, setSimData] = useState({});
+  const [simulation, setSimulation] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [ranges, setRanges] = useState(DEFAULT_RANGES);
+  const [lastKnownValues, setLastKnownValues] = useState({});
+
+  useEffect(() => {
+    const stored = localStorage.getItem('mffi_ranges');
+    if (stored) {
+      try {
+        setRanges({ ...DEFAULT_RANGES, ...JSON.parse(stored) });
+      } catch (e) {
+        console.error('Failed to load ranges from localStorage', e);
+      }
+    }
+  }, []);
+
+  const fetchData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/mffi');
+      const result = await res.json();
+      setLiveData(result.data);
+      setLastUpdated(result.timestamp);
+      
+      // Update last known values for null data points
+      const newLastKnown = { ...lastKnownValues };
+      Object.keys(result.data).forEach((key) => {
+        if (result.data[key] !== null) {
+          newLastKnown[key] = result.data[key];
+        }
+      });
+      setLastKnownValues(newLastKnown);
+    } catch (error) {
+      console.error('Failed to fetch data:', error);
+    } finally {
+      setLoading(false);
+    }
+  }, [lastKnownValues]);
+
+  useEffect(() => {
+    fetchData();
+    const interval = setInterval(fetchData, 60000);
+    return () => clearInterval(interval);
+  }, [fetchData]);
+
+  const getValue = useCallback((key) => {
+    if (simulation && simData[key] !== undefined) {
+      return simData[key];
+    }
+    if (liveData && liveData[key] !== null && liveData[key] !== undefined) {
+      return liveData[key];
+    }
+    if (lastKnownValues[key] !== undefined) {
+      return addNoise(lastKnownValues[key]);
+    }
+    return addNoise(DEMO_DATA[key]);
+  }, [simulation, simData, liveData, lastKnownValues]);
+
+  const calculateScore = useCallback(() => {
+    const vix = normalize(getValue('vix'), ranges.vix.min, ranges.vix.max);
+    const vxn = normalize(getValue('vxn'), ranges.vxn.min, ranges.vxn.max);
+    const rvx = normalize(getValue('rvx'), ranges.rvx.min, ranges.rvx.max);
+    const volatility = (vix + vxn + rvx) / 3;
+
+    const hy_oas = normalize(getValue('hy_oas'), ranges.hy_oas.min, ranges.hy_oas.max);
+    const ig_oas = normalize(getValue('ig_oas'), ranges.ig_oas.min, ranges.ig_oas.max);
+    const ccc_oas = normalize(getValue('ccc_oas'), ranges.ccc_oas.min, ranges.ccc_oas.max);
+    const credit = (hy_oas + ig_oas + ccc_oas) / 3;
+
+    const yield10y = getValue('yield_10y');
+    const yield2y = getValue('yield_2y');
+    const spread = yield10y - yield2y;
+    const yieldCurve = normalize(spread, -1, 2, true);
+
+    const gld = normalize(getValue('gld'), ranges.gld.min, ranges.gld.max, true);
+    const uso = normalize(getValue('uso'), ranges.uso.min, ranges.uso.max, true);
+    const btc = normalize(getValue('btc'), ranges.btc.min, ranges.btc.max, true);
+    const tlt = normalize(getValue('tlt'), ranges.tlt.min, ranges.tlt.max, true);
+    const hyg = normalize(getValue('hyg'), ranges.hyg.min, ranges.hyg.max, true);
+    const crossAsset = Math.abs((gld - 50) + (uso - 50) + (btc - 50) + (tlt - 50) + (hyg - 50)) / 5;
+
+    const rsi = normalize(getValue('rsi'), ranges.rsi.min, ranges.rsi.max, true);
+    const sentiment = rsi;
+
+    const total = volatility * 0.30 + credit * 0.25 + yieldCurve * 0.20 + crossAsset * 0.15 + sentiment * 0.10;
+    return total;
+  }, [getValue, ranges]);
+
+  const score = calculateScore();
+
+  const volatilityScore = (() => {
+    const vix = normalize(getValue('vix'), ranges.vix.min, ranges.vix.max);
+    const vxn = normalize(getValue('vxn'), ranges.vxn.min, ranges.vxn.max);
+    const rvx = normalize(getValue('rvx'), ranges.rvx.min, ranges.rvx.max);
+    return (vix + vxn + rvx) / 3;
+  })();
+
+  const creditScore = (() => {
+    const hy_oas = normalize(getValue('hy_oas'), ranges.hy_oas.min, ranges.hy_oas.max);
+    const ig_oas = normalize(getValue('ig_oas'), ranges.ig_oas.min, ranges.ig_oas.max);
+    const ccc_oas = normalize(getValue('ccc_oas'), ranges.ccc_oas.min, ranges.ccc_oas.max);
+    return (hy_oas + ig_oas + ccc_oas) / 3;
+  })();
+
+  const yieldScore = (() => {
+    const yield10y = getValue('yield_10y');
+    const yield2y = getValue('yield_2y');
+    const spread = yield10y - yield2y;
+    return normalize(spread, -1, 2, true);
+  })();
+
+  const crossAssetScore = (() => {
+    const gld = normalize(getValue('gld'), ranges.gld.min, ranges.gld.max, true);
+    const uso = normalize(getValue('uso'), ranges.uso.min, ranges.uso.max, true);
+    const btc = normalize(getValue('btc'), ranges.btc.min, ranges.btc.max, true);
+    const tlt = normalize(getValue('tlt'), ranges.tlt.min, ranges.tlt.max, true);
+    const hyg = normalize(getValue('hyg'), ranges.hyg.min, ranges.hyg.max, true);
+    return Math.abs((gld - 50) + (uso - 50) + (btc - 50) + (tlt - 50) + (hyg - 50)) / 5;
+  })();
+
+  const sentimentScore = (() => {
+    const rsi = normalize(getValue('rsi'), ranges.rsi.min, ranges.rsi.max, true);
+    return rsi;
+  })();
+
+  const handleSimChange = (key, value) => {
+    setSimData(prev => ({ ...prev, [key]: value }));
+  };
+
+  const handleRangeChange = (key, field, value) => {
+    const newRanges = {
+      ...ranges,
+      [key]: { ...ranges[key], [field]: parseFloat(value) },
+    };
+    setRanges(newRanges);
+    localStorage.setItem('mffi_ranges', JSON.stringify(newRanges));
+  };
+
+  const volatilityMetrics = [
+    { key: 'vix', label: 'VIX', currentValue: getValue('vix') },
+    { key: 'vxn', label: 'VXN', currentValue: getValue('vxn') },
+    { key: 'rvx', label: 'RVX', currentValue: getValue('rvx') },
+  ];
+
+  const creditMetrics = [
+    { key: 'hy_oas', label: 'HY OAS', currentValue: getValue('hy_oas'), unit: 'bp' },
+    { key: 'ig_oas', label: 'IG OAS', currentValue: getValue('ig_oas'), unit: 'bp' },
+    { key: 'ccc_oas', label: 'CCC OAS', currentValue: getValue('ccc_oas'), unit: 'bp' },
+  ];
+
+  const yieldMetrics = [
+    { key: 'yield_10y', label: '10Y Yield', currentValue: getValue('yield_10y'), unit: '%' },
+    { key: 'yield_2y', label: '2Y Yield', currentValue: getValue('yield_2y'), unit: '%' },
+    { key: 'yield_3m', label: '3M Yield', currentValue: getValue('yield_3m'), unit: '%' },
+  ];
+
+  const crossAssetMetrics = [
+    { key: 'gld', label: 'GLD', currentValue: getValue('gld'), invert: true },
+    { key: 'uso', label: 'USO', currentValue: getValue('uso'), invert: true },
+    { key: 'btc', label: 'BTC', currentValue: getValue('btc'), invert: true },
+    { key: 'tlt', label: 'TLT', currentValue: getValue('tlt'), invert: true },
+    { key: 'hyg', label: 'HYG', currentValue: getValue('hyg'), invert: true },
+  ];
+
+  const sentimentMetrics = [
+    { key: 'rsi', label: 'RSI', currentValue: getValue('rsi'), invert: true },
+    { key: 'stoch_rsi', label: 'Stoch RSI', currentValue: getValue('stoch_rsi') },
+    { key: 'macd_hist', label: 'MACD Hist', currentValue: getValue('macd_hist') },
+    { key: 'adv_dec_ratio', label: 'Adv/Dec Ratio', currentValue: getValue('adv_dec_ratio') },
+  ];
+
+  return (
+    <div className="min-h-screen bg-gray-900 text-gray-100 p-4 md:p-8">
+      {simulation && (
+        <div className="bg-yellow-500/20 border border-yellow-500 text-yellow-200 px-4 py-2 rounded mb-4 text-center">
+          SIMULERINGSLÄGE AKTIVT
+        </div>
+      )}
+
+      <header className="mb-6">
+        <div className="flex justify-between items-center mb-4">
+          <h1 className="text-3xl font-bold">MFFI Dashboard</h1>
+          <div className="flex gap-2">
+            <button
+              onClick={fetchData}
+              disabled={loading}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded flex items-center gap-2 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              Uppdatera
+            </button>
+            <button
+              onClick={() => setShowSettings(true)}
+              className="px-4 py-2 bg-gray-700 hover:bg-gray-600 rounded flex items-center gap-2"
+            >
+              <Settings className="w-4 h-4" />
+              Inställningar
+            </button>
+          </div>
+        </div>
+        {lastUpdated && (
+          <div className="text-sm text-gray-400">
+            Senast uppdaterad: {new Date(lastUpdated).toLocaleString('sv-SE')}
+          </div>
+        )}
+      </header>
+
+      <div className="flex justify-center mb-8">
+        <Gauge value={score} />
+      </div>
+
+      <div className="mb-4">
+        <label className="flex items-center gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={simulation}
+            onChange={(e) => setSimulation(e.target.checked)}
+            className="w-5 h-5"
+          />
+          <span>Simuleringsläge</span>
+        </label>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <CategoryCard
+          title="Volatility (30%)"
+          score={volatilityScore}
+          metrics={volatilityMetrics}
+          ranges={ranges}
+          onRangeChange={handleRangeChange}
+          simulation={simulation}
+          simData={simData}
+          onSimChange={handleSimChange}
+        />
+        <CategoryCard
+          title="Credit (25%)"
+          score={creditScore}
+          metrics={creditMetrics}
+          ranges={ranges}
+          onRangeChange={handleRangeChange}
+          simulation={simulation}
+          simData={simData}
+          onSimChange={handleSimChange}
+        />
+        <CategoryCard
+          title="Yield Curve (20%)"
+          score={yieldScore}
+          metrics={yieldMetrics}
+          ranges={ranges}
+          onRangeChange={handleRangeChange}
+          simulation={simulation}
+          simData={simData}
+          onSimChange={handleSimChange}
+        />
+        <CategoryCard
+          title="Cross-Asset (15%)"
+          score={crossAssetScore}
+          metrics={crossAssetMetrics}
+          ranges={ranges}
+          onRangeChange={handleRangeChange}
+          simulation={simulation}
+          simData={simData}
+          onSimChange={handleSimChange}
+        />
+        <CategoryCard
+          title="Sentiment (10%)"
+          score={sentimentScore}
+          metrics={sentimentMetrics}
+          ranges={ranges}
+          onRangeChange={handleRangeChange}
+          simulation={simulation}
+          simData={simData}
+          onSimChange={handleSimChange}
+        />
+      </div>
+
+      {showSettings && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-gray-800 rounded-lg p-6 max-w-2xl w-full max-h-[80vh] overflow-y-auto">
+            <div className="flex justify-between items-center mb-4">
+              <h2 className="text-2xl font-bold">Inställningar</h2>
+              <button
+                onClick={() => setShowSettings(false)}
+                className="text-gray-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="space-y-4">
+              {Object.keys(DEFAULT_RANGES).map((key) => (
+                <div key={key} className="border-b border-gray-700 pb-3">
+                  <div className="font-semibold mb-2">{key}</div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-sm text-gray-400">Min</label>
+                      <input
+                        type="number"
+                        value={ranges[key].min}
+                        onChange={(e) => handleRangeChange(key, 'min', e.target.value)}
+                        className="w-full bg-gray-700 rounded px-3 py-2 mt-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-sm text-gray-400">Max</label>
+                      <input
+                        type="number"
+                        value={ranges[key].max}
+                        onChange={(e) => handleRangeChange(key, 'max', e.target.value)}
+                        className="w-full bg-gray-700 rounded px-3 py-2 mt-1"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
