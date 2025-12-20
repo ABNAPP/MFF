@@ -46,12 +46,39 @@ const DEFAULT_RANGES = {
 };
 
 function normalize(value, min, max, invert = false) {
-  if (value === null || value === undefined) return 50;
+  if (value === null || value === undefined || typeof value !== 'number') return 50;
   const clamped = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
   return invert ? 100 - clamped : clamped;
 }
 
+// Helper to resolve value with priority: apiValue -> lastValue -> demoValue
+function resolveValue(key, apiValue, lastValue, demoValue) {
+  // Priority 1: apiValue if it's a number
+  if (apiValue !== null && apiValue !== undefined && typeof apiValue === 'number') {
+    return { value: apiValue, source: 'api' };
+  }
+  // Priority 2: lastValue if it's a number
+  if (lastValue !== null && lastValue !== undefined && typeof lastValue === 'number') {
+    return { value: lastValue, source: 'last' };
+  }
+  // Priority 3: demoValue
+  if (demoValue !== null && demoValue !== undefined && typeof demoValue === 'number') {
+    return { value: demoValue, source: 'demo' };
+  }
+  // Fallback: null
+  return { value: null, source: 'demo' };
+}
+
 function Gauge({ value }) {
+  if (value === null || value === undefined) {
+    return (
+      <div className="flex flex-col items-center">
+        <div className="text-4xl font-bold mt-2 text-gray-400">N/A</div>
+        <div className="text-sm text-gray-400">MFFI Score</div>
+      </div>
+    );
+  }
+
   const percentage = Math.max(0, Math.min(100, value));
   const angle = (percentage / 100) * 180 - 90;
   const x = 50 + 40 * Math.cos((angle * Math.PI) / 180);
@@ -90,13 +117,21 @@ function Gauge({ value }) {
 
 function CategoryCard({ title, score, metrics, ranges, onRangeChange, simulation, simData, onSimChange }) {
   const [isExpanded, setIsExpanded] = useState(false);
-  const colorClass = score >= 70 ? 'border-red-500 bg-red-500/10' : score >= 50 ? 'border-yellow-500 bg-yellow-500/10' : 'border-green-500 bg-green-500/10';
+  
+  const displayScore = score !== null && score !== undefined ? Math.round(score) : 'N/A';
+  const colorClass = score === null || score === undefined 
+    ? 'border-gray-500 bg-gray-500/10' 
+    : score >= 70 
+    ? 'border-red-500 bg-red-500/10' 
+    : score >= 50 
+    ? 'border-yellow-500 bg-yellow-500/10' 
+    : 'border-green-500 bg-green-500/10';
 
   return (
     <div className={`border-2 rounded-lg p-4 ${colorClass}`}>
       <div className="flex justify-between items-center mb-2">
         <h3 className="text-lg font-semibold">{title}</h3>
-        <div className="text-2xl font-bold">{Math.round(score)}</div>
+        <div className="text-2xl font-bold">{displayScore}</div>
       </div>
       <button
         onClick={() => setIsExpanded(!isExpanded)}
@@ -106,16 +141,24 @@ function CategoryCard({ title, score, metrics, ranges, onRangeChange, simulation
       </button>
       {isExpanded && (
         <div className="mt-3 space-y-2">
-          {metrics.map(({ key, label, invert, unit = '', currentValue }) => {
+          {metrics.map(({ key, label, invert, unit = '', currentValue, originalApiValue, source }) => {
             const value = simulation && simData[key] !== undefined ? simData[key] : currentValue;
             const range = ranges[key] || DEFAULT_RANGES[key];
+            const isApiNull = originalApiValue === null || originalApiValue === undefined;
+            const isFallback = source === 'last' || source === 'demo';
+            
             return (
               <div key={key} className="text-sm">
-                <div className="flex justify-between">
+                <div className="flex justify-between items-center">
                   <span>{label}:</span>
-                  <span className="font-mono">
-                    {value !== null && value !== undefined ? value.toFixed(2) : 'N/A'} {unit}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono">
+                      {value !== null && value !== undefined && typeof value === 'number' ? value.toFixed(2) : 'N/A'} {unit}
+                    </span>
+                    {isApiNull && value !== null && value !== undefined && typeof value === 'number' && (
+                      <span className="text-xs text-yellow-400">(fallback)</span>
+                    )}
+                  </div>
                 </div>
                 {simulation && (
                   <div className="mt-1">
@@ -124,7 +167,7 @@ function CategoryCard({ title, score, metrics, ranges, onRangeChange, simulation
                       min={range.min}
                       max={range.max}
                       step={range.max - range.min > 100 ? 1 : 0.01}
-                      value={simData[key] !== undefined ? simData[key] : (currentValue !== null && currentValue !== undefined ? currentValue : range.min)}
+                      value={simData[key] !== undefined ? simData[key] : (currentValue !== null && currentValue !== undefined && typeof currentValue === 'number' ? currentValue : range.min)}
                       onChange={(e) => onSimChange(key, parseFloat(e.target.value))}
                       className="w-full"
                     />
@@ -208,7 +251,7 @@ export default function Home() {
       setLastKnownValues(prev => {
         const newLastKnown = { ...prev };
         Object.keys(result.data).forEach((key) => {
-          if (result.data[key] !== null) {
+          if (result.data[key] !== null && result.data[key] !== undefined && typeof result.data[key] === 'number') {
             newLastKnown[key] = result.data[key];
           }
         });
@@ -231,86 +274,148 @@ export default function Home() {
     return () => clearInterval(interval);
   }, [mounted, fetchData]);
 
-  // Get value without noise for SSR stability
-  const getValue = useCallback((key) => {
+  // Get resolved value with metadata
+  const getResolvedValue = useCallback((key) => {
     if (simulation && simData[key] !== undefined) {
-      return simData[key];
+      return { value: simData[key], source: 'simulation', originalApiValue: null };
     }
-    if (liveData && liveData[key] !== null && liveData[key] !== undefined) {
-      return liveData[key];
-    }
-    if (lastKnownValues[key] !== undefined) {
-      return lastKnownValues[key];
-    }
-    // Return stable DEMO_DATA value (no noise during render)
-    return DEMO_DATA[key] !== undefined ? DEMO_DATA[key] : null;
+    
+    const apiValue = liveData?.[key];
+    const lastValue = lastKnownValues[key];
+    const demoValue = DEMO_DATA[key];
+    
+    const resolved = resolveValue(key, apiValue, lastValue, demoValue);
+    return {
+      ...resolved,
+      originalApiValue: apiValue,
+    };
   }, [simulation, simData, liveData, lastKnownValues]);
 
   const calculateScore = useCallback(() => {
-    const vix = normalize(getValue('vix'), ranges.vix.min, ranges.vix.max);
-    const vxn = normalize(getValue('vxn'), ranges.vxn.min, ranges.vxn.max);
-    const rvx = normalize(getValue('rvx'), ranges.rvx.min, ranges.rvx.max);
-    const volatility = (vix + vxn + rvx) / 3;
+    // Volatility category (30%)
+    const vixResolved = getResolvedValue('vix');
+    const vxnResolved = getResolvedValue('vxn');
+    const rvxResolved = getResolvedValue('rvx');
+    const volatilityValues = [vixResolved.value, vxnResolved.value, rvxResolved.value].filter(v => v !== null && typeof v === 'number');
+    const volatility = volatilityValues.length > 0 
+      ? volatilityValues.reduce((sum, v) => sum + normalize(v, ranges.vix.min, ranges.vix.max), 0) / 3
+      : null;
 
-    const hy_oas = normalize(getValue('hy_oas'), ranges.hy_oas.min, ranges.hy_oas.max);
-    const ig_oas = normalize(getValue('ig_oas'), ranges.ig_oas.min, ranges.ig_oas.max);
-    const ccc_oas = normalize(getValue('ccc_oas'), ranges.ccc_oas.min, ranges.ccc_oas.max);
-    const credit = (hy_oas + ig_oas + ccc_oas) / 3;
+    // Credit category (25%)
+    const hy_oasResolved = getResolvedValue('hy_oas');
+    const ig_oasResolved = getResolvedValue('ig_oas');
+    const ccc_oasResolved = getResolvedValue('ccc_oas');
+    const creditValues = [hy_oasResolved.value, ig_oasResolved.value, ccc_oasResolved.value].filter(v => v !== null && typeof v === 'number');
+    const credit = creditValues.length > 0
+      ? creditValues.reduce((sum, v) => sum + normalize(v, ranges.hy_oas.min, ranges.hy_oas.max), 0) / 3
+      : null;
 
-    const yield10y = getValue('yield_10y');
-    const yield2y = getValue('yield_2y');
-    const spread = yield10y - yield2y;
-    const yieldCurve = normalize(spread, -1, 2, true);
+    // Yield curve category (20%)
+    const yield10yResolved = getResolvedValue('yield_10y');
+    const yield2yResolved = getResolvedValue('yield_2y');
+    const yield10y = yield10yResolved.value;
+    const yield2y = yield2yResolved.value;
+    let yieldCurve = null;
+    if (yield10y !== null && typeof yield10y === 'number' && yield2y !== null && typeof yield2y === 'number') {
+      const spread = yield10y - yield2y;
+      yieldCurve = normalize(spread, -1, 2, true);
+    }
 
-    const gld = normalize(getValue('gld'), ranges.gld.min, ranges.gld.max, true);
-    const uso = normalize(getValue('uso'), ranges.uso.min, ranges.uso.max, true);
-    const btc = normalize(getValue('btc'), ranges.btc.min, ranges.btc.max, true);
-    const tlt = normalize(getValue('tlt'), ranges.tlt.min, ranges.tlt.max, true);
-    const hyg = normalize(getValue('hyg'), ranges.hyg.min, ranges.hyg.max, true);
-    const crossAsset = Math.abs((gld - 50) + (uso - 50) + (btc - 50) + (tlt - 50) + (hyg - 50)) / 5;
+    // Cross-asset category (15%)
+    const gldResolved = getResolvedValue('gld');
+    const usoResolved = getResolvedValue('uso');
+    const btcResolved = getResolvedValue('btc');
+    const tltResolved = getResolvedValue('tlt');
+    const hygResolved = getResolvedValue('hyg');
+    const crossAssetValues = [gldResolved.value, usoResolved.value, btcResolved.value, tltResolved.value, hygResolved.value].filter(v => v !== null && typeof v === 'number');
+    const crossAsset = crossAssetValues.length > 0
+      ? Math.abs(crossAssetValues.reduce((sum, v) => {
+          const norm = normalize(v, ranges.gld.min, ranges.gld.max, true);
+          return sum + (norm - 50);
+        }, 0)) / 5
+      : null;
 
-    const rsi = normalize(getValue('rsi'), ranges.rsi.min, ranges.rsi.max, true);
-    const sentiment = rsi;
+    // Sentiment category (10%)
+    const rsiResolved = getResolvedValue('rsi');
+    const sentiment = rsiResolved.value !== null && typeof rsiResolved.value === 'number'
+      ? normalize(rsiResolved.value, ranges.rsi.min, ranges.rsi.max, true)
+      : null;
 
-    const total = volatility * 0.30 + credit * 0.25 + yieldCurve * 0.20 + crossAsset * 0.15 + sentiment * 0.10;
+    // Calculate total with renormalization if categories are missing
+    const categories = [
+      { value: volatility, weight: 0.30 },
+      { value: credit, weight: 0.25 },
+      { value: yieldCurve, weight: 0.20 },
+      { value: crossAsset, weight: 0.15 },
+      { value: sentiment, weight: 0.10 },
+    ];
+
+    const availableCategories = categories.filter(c => c.value !== null && typeof c.value === 'number');
+    if (availableCategories.length === 0) {
+      return null; // No data available
+    }
+
+    // Renormalize weights if some categories are missing
+    const totalWeight = availableCategories.reduce((sum, c) => sum + c.weight, 0);
+    const renormalizedCategories = availableCategories.map(c => ({
+      value: c.value,
+      weight: c.weight / totalWeight,
+    }));
+
+    const total = renormalizedCategories.reduce((sum, c) => sum + (c.value * c.weight), 0);
     return total;
-  }, [getValue, ranges]);
+  }, [getResolvedValue, ranges]);
 
   const score = calculateScore();
 
-  const volatilityScore = (() => {
-    const vix = normalize(getValue('vix'), ranges.vix.min, ranges.vix.max);
-    const vxn = normalize(getValue('vxn'), ranges.vxn.min, ranges.vxn.max);
-    const rvx = normalize(getValue('rvx'), ranges.rvx.min, ranges.rvx.max);
-    return (vix + vxn + rvx) / 3;
-  })();
+  const calculateCategoryScore = useCallback((keys, rangesKey, invert = false) => {
+    const values = keys.map(key => {
+      const resolved = getResolvedValue(key);
+      return resolved.value;
+    }).filter(v => v !== null && typeof v === 'number');
+    
+    if (values.length === 0) return null;
+    
+    const range = ranges[rangesKey] || DEFAULT_RANGES[rangesKey];
+    return values.reduce((sum, v) => sum + normalize(v, range.min, range.max, invert), 0) / keys.length;
+  }, [getResolvedValue, ranges]);
 
-  const creditScore = (() => {
-    const hy_oas = normalize(getValue('hy_oas'), ranges.hy_oas.min, ranges.hy_oas.max);
-    const ig_oas = normalize(getValue('ig_oas'), ranges.ig_oas.min, ranges.ig_oas.max);
-    const ccc_oas = normalize(getValue('ccc_oas'), ranges.ccc_oas.min, ranges.ccc_oas.max);
-    return (hy_oas + ig_oas + ccc_oas) / 3;
-  })();
-
+  const volatilityScore = calculateCategoryScore(['vix', 'vxn', 'rvx'], 'vix');
+  const creditScore = calculateCategoryScore(['hy_oas', 'ig_oas', 'ccc_oas'], 'hy_oas');
+  
   const yieldScore = (() => {
-    const yield10y = getValue('yield_10y');
-    const yield2y = getValue('yield_2y');
-    const spread = yield10y - yield2y;
-    return normalize(spread, -1, 2, true);
+    const yield10yResolved = getResolvedValue('yield_10y');
+    const yield2yResolved = getResolvedValue('yield_2y');
+    const yield10y = yield10yResolved.value;
+    const yield2y = yield2yResolved.value;
+    if (yield10y !== null && typeof yield10y === 'number' && yield2y !== null && typeof yield2y === 'number') {
+      const spread = yield10y - yield2y;
+      return normalize(spread, -1, 2, true);
+    }
+    return null;
   })();
 
   const crossAssetScore = (() => {
-    const gld = normalize(getValue('gld'), ranges.gld.min, ranges.gld.max, true);
-    const uso = normalize(getValue('uso'), ranges.uso.min, ranges.uso.max, true);
-    const btc = normalize(getValue('btc'), ranges.btc.min, ranges.btc.max, true);
-    const tlt = normalize(getValue('tlt'), ranges.tlt.min, ranges.tlt.max, true);
-    const hyg = normalize(getValue('hyg'), ranges.hyg.min, ranges.hyg.max, true);
-    return Math.abs((gld - 50) + (uso - 50) + (btc - 50) + (tlt - 50) + (hyg - 50)) / 5;
+    const values = ['gld', 'uso', 'btc', 'tlt', 'hyg'].map(key => {
+      const resolved = getResolvedValue(key);
+      return resolved.value;
+    }).filter(v => v !== null && typeof v === 'number');
+    
+    if (values.length === 0) return null;
+    
+    return Math.abs(values.reduce((sum, v) => {
+      const norm = normalize(v, ranges.gld.min, ranges.gld.max, true);
+      return sum + (norm - 50);
+    }, 0)) / 5;
   })();
 
   const sentimentScore = (() => {
-    const rsi = normalize(getValue('rsi'), ranges.rsi.min, ranges.rsi.max, true);
-    return rsi;
+    const rsiResolved = getResolvedValue('rsi');
+    const rsi = rsiResolved.value;
+    if (rsi !== null && typeof rsi === 'number') {
+      return normalize(rsi, ranges.rsi.min, ranges.rsi.max, true);
+    }
+    return null;
   })();
 
   const handleSimChange = (key, value) => {
@@ -335,37 +440,86 @@ export default function Home() {
   };
 
   const volatilityMetrics = [
-    { key: 'vix', label: 'VIX', currentValue: getValue('vix') },
-    { key: 'vxn', label: 'VXN', currentValue: getValue('vxn') },
-    { key: 'rvx', label: 'RVX', currentValue: getValue('rvx') },
-  ];
+    { key: 'vix', label: 'VIX', getResolvedValue },
+    { key: 'vxn', label: 'VXN', getResolvedValue },
+    { key: 'rvx', label: 'RVX', getResolvedValue },
+  ].map(m => {
+    const resolved = m.getResolvedValue(m.key);
+    return {
+      key: m.key,
+      label: m.label,
+      currentValue: resolved.value,
+      originalApiValue: resolved.originalApiValue,
+      source: resolved.source,
+    };
+  });
 
   const creditMetrics = [
-    { key: 'hy_oas', label: 'HY OAS', currentValue: getValue('hy_oas'), unit: 'bp' },
-    { key: 'ig_oas', label: 'IG OAS', currentValue: getValue('ig_oas'), unit: 'bp' },
-    { key: 'ccc_oas', label: 'CCC OAS', currentValue: getValue('ccc_oas'), unit: 'bp' },
-  ];
+    { key: 'hy_oas', label: 'HY OAS', unit: 'bp', getResolvedValue },
+    { key: 'ig_oas', label: 'IG OAS', unit: 'bp', getResolvedValue },
+    { key: 'ccc_oas', label: 'CCC OAS', unit: 'bp', getResolvedValue },
+  ].map(m => {
+    const resolved = m.getResolvedValue(m.key);
+    return {
+      key: m.key,
+      label: m.label,
+      unit: m.unit,
+      currentValue: resolved.value,
+      originalApiValue: resolved.originalApiValue,
+      source: resolved.source,
+    };
+  });
 
   const yieldMetrics = [
-    { key: 'yield_10y', label: '10Y Yield', currentValue: getValue('yield_10y'), unit: '%' },
-    { key: 'yield_2y', label: '2Y Yield', currentValue: getValue('yield_2y'), unit: '%' },
-    { key: 'yield_3m', label: '3M Yield', currentValue: getValue('yield_3m'), unit: '%' },
-  ];
+    { key: 'yield_10y', label: '10Y Yield', unit: '%', getResolvedValue },
+    { key: 'yield_2y', label: '2Y Yield', unit: '%', getResolvedValue },
+    { key: 'yield_3m', label: '3M Yield', unit: '%', getResolvedValue },
+  ].map(m => {
+    const resolved = m.getResolvedValue(m.key);
+    return {
+      key: m.key,
+      label: m.label,
+      unit: m.unit,
+      currentValue: resolved.value,
+      originalApiValue: resolved.originalApiValue,
+      source: resolved.source,
+    };
+  });
 
   const crossAssetMetrics = [
-    { key: 'gld', label: 'GLD', currentValue: getValue('gld'), invert: true },
-    { key: 'uso', label: 'USO', currentValue: getValue('uso'), invert: true },
-    { key: 'btc', label: 'BTC', currentValue: getValue('btc'), invert: true },
-    { key: 'tlt', label: 'TLT', currentValue: getValue('tlt'), invert: true },
-    { key: 'hyg', label: 'HYG', currentValue: getValue('hyg'), invert: true },
-  ];
+    { key: 'gld', label: 'GLD', invert: true, getResolvedValue },
+    { key: 'uso', label: 'USO', invert: true, getResolvedValue },
+    { key: 'btc', label: 'BTC', invert: true, getResolvedValue },
+    { key: 'tlt', label: 'TLT', invert: true, getResolvedValue },
+    { key: 'hyg', label: 'HYG', invert: true, getResolvedValue },
+  ].map(m => {
+    const resolved = m.getResolvedValue(m.key);
+    return {
+      key: m.key,
+      label: m.label,
+      invert: m.invert,
+      currentValue: resolved.value,
+      originalApiValue: resolved.originalApiValue,
+      source: resolved.source,
+    };
+  });
 
   const sentimentMetrics = [
-    { key: 'rsi', label: 'RSI', currentValue: getValue('rsi'), invert: true },
-    { key: 'stoch_rsi', label: 'Stoch RSI', currentValue: getValue('stoch_rsi') },
-    { key: 'macd_hist', label: 'MACD Hist', currentValue: getValue('macd_hist') },
-    { key: 'adv_dec_ratio', label: 'Adv/Dec Ratio', currentValue: getValue('adv_dec_ratio') },
-  ];
+    { key: 'rsi', label: 'RSI', invert: true, getResolvedValue },
+    { key: 'stoch_rsi', label: 'Stoch RSI', getResolvedValue },
+    { key: 'macd_hist', label: 'MACD Hist', getResolvedValue },
+    { key: 'adv_dec_ratio', label: 'Adv/Dec Ratio', getResolvedValue },
+  ].map(m => {
+    const resolved = m.getResolvedValue(m.key);
+    return {
+      key: m.key,
+      label: m.label,
+      invert: m.invert,
+      currentValue: resolved.value,
+      originalApiValue: resolved.originalApiValue,
+      source: resolved.source,
+    };
+  });
 
   const getStatusColor = (status) => {
     switch (status) {
@@ -375,6 +529,17 @@ export default function Home() {
       default: return 'text-gray-400';
     }
   };
+
+  // Prepare debug data with resolved values
+  const debugResolvedData = liveData ? Object.keys(liveData).map(key => {
+    const resolved = getResolvedValue(key);
+    return {
+      key,
+      apiValue: resolved.originalApiValue,
+      resolvedValue: resolved.value,
+      source: resolved.source,
+    };
+  }) : [];
 
   return (
     <div className="min-h-screen bg-gray-900 text-gray-100 p-4 md:p-8">
@@ -463,6 +628,52 @@ export default function Home() {
                   </table>
                 ) : (
                   <span className="text-gray-500">Inga sources tillgängliga</span>
+                )}
+              </div>
+            </div>
+            <div>
+              <span className="text-gray-400">Resolved Values:</span>
+              <div className="mt-1 font-mono text-xs bg-gray-900 p-2 rounded max-h-48 overflow-y-auto">
+                {debugResolvedData.length > 0 ? (
+                  <table className="w-full">
+                    <thead>
+                      <tr className="border-b border-gray-700">
+                        <th className="text-left py-1 pr-4">Key</th>
+                        <th className="text-left py-1 pr-4">API Value</th>
+                        <th className="text-left py-1 pr-4">Resolved</th>
+                        <th className="text-left py-1">Source</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {debugResolvedData.map(({ key, apiValue, resolvedValue, source }) => (
+                        <tr key={key} className="border-b border-gray-700">
+                          <td className="py-1 pr-4">{key}</td>
+                          <td className="py-1 pr-4">
+                            <span className={apiValue === null || apiValue === undefined ? 'text-red-400' : 'text-green-400'}>
+                              {apiValue !== null && apiValue !== undefined ? apiValue.toString() : 'null'}
+                            </span>
+                          </td>
+                          <td className="py-1 pr-4">
+                            <span className={resolvedValue !== null && resolvedValue !== undefined ? 'text-green-400' : 'text-red-400'}>
+                              {resolvedValue !== null && resolvedValue !== undefined ? resolvedValue.toString() : 'null'}
+                            </span>
+                          </td>
+                          <td className="py-1">
+                            <span className={
+                              source === 'api' ? 'text-green-400' : 
+                              source === 'last' ? 'text-yellow-400' : 
+                              source === 'demo' ? 'text-blue-400' : 
+                              'text-gray-400'
+                            }>
+                              {source}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <span className="text-gray-500">Inga data tillgängliga</span>
                 )}
               </div>
             </div>
