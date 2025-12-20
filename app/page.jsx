@@ -184,7 +184,7 @@ export default function Home() {
     setLoading(true);
     setFetchStatus('loading');
     try {
-      const res = await fetch('/api/mffi');
+      const res = await fetch(`/api/mffi?ts=${Date.now()}`, { cache: "no-store" });
       const status = res.status;
       setHttpStatus(status);
       

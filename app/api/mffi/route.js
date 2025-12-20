@@ -104,10 +104,17 @@ async function fetchWithFallback(key, config, apiKeys) {
 }
 
 export async function GET() {
+  // Headers to prevent caching
+  const noCacheHeaders = {
+    'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0',
+    'Pragma': 'no-cache',
+    'Expires': '0',
+  };
+
   // Check cache
   const now = Date.now();
   if (cache && cacheTime && (now - cacheTime) < CACHE_DURATION) {
-    return Response.json(cache);
+    return Response.json(cache, { headers: noCacheHeaders });
   }
 
   const apiKeys = {
@@ -170,6 +177,6 @@ export async function GET() {
   cache = response;
   cacheTime = now;
 
-  return Response.json(response);
+  return Response.json(response, { headers: noCacheHeaders });
 }
 
