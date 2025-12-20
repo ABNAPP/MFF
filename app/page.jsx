@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { RefreshCw, Settings } from 'lucide-react';
+import { RefreshCw, Settings, ChevronDown, ChevronUp } from 'lucide-react';
 
 const DEMO_DATA = {
   vix: 20.5,
@@ -149,6 +149,15 @@ export default function Home() {
   const [showSettings, setShowSettings] = useState(false);
   const [ranges, setRanges] = useState(DEFAULT_RANGES);
   const [lastKnownValues, setLastKnownValues] = useState({});
+  
+  // Debug states
+  const [showDebug, setShowDebug] = useState(false);
+  const [fetchStatus, setFetchStatus] = useState('idle'); // 'idle' | 'loading' | 'success' | 'error'
+  const [httpStatus, setHttpStatus] = useState(null);
+  const [apiErrors, setApiErrors] = useState([]);
+  const [apiSources, setApiSources] = useState({});
+  const [rawJsonPayload, setRawJsonPayload] = useState(null);
+  const [showRawJson, setShowRawJson] = useState(false);
 
   // Set mounted flag after client-side mount
   useEffect(() => {
@@ -173,11 +182,27 @@ export default function Home() {
 
   const fetchData = useCallback(async () => {
     setLoading(true);
+    setFetchStatus('loading');
     try {
       const res = await fetch('/api/mffi');
+      const status = res.status;
+      setHttpStatus(status);
+      
+      if (!res.ok) {
+        setFetchStatus('error');
+        setApiErrors([`HTTP ${status}: ${res.statusText}`]);
+        return;
+      }
+      
       const result = await res.json();
       setLiveData(result.data);
       setLastUpdated(result.timestamp);
+      
+      // Store debug information
+      setFetchStatus('success');
+      setApiErrors(result.errors || []);
+      setApiSources(result.sources || {});
+      setRawJsonPayload(result);
       
       // Update last known values for null data points
       setLastKnownValues(prev => {
@@ -190,6 +215,9 @@ export default function Home() {
         return newLastKnown;
       });
     } catch (error) {
+      setFetchStatus('error');
+      setHttpStatus(null);
+      setApiErrors([error.message || 'Unknown error']);
       console.error('Failed to fetch data:', error);
     } finally {
       setLoading(false);
@@ -339,6 +367,15 @@ export default function Home() {
     { key: 'adv_dec_ratio', label: 'Adv/Dec Ratio', currentValue: getValue('adv_dec_ratio') },
   ];
 
+  const getStatusColor = (status) => {
+    switch (status) {
+      case 'success': return 'text-green-400';
+      case 'error': return 'text-red-400';
+      case 'loading': return 'text-yellow-400';
+      default: return 'text-gray-400';
+    }
+  };
+
   return (
     <div className="min-h-screen bg-gray-900 text-gray-100 p-4 md:p-8">
       {simulation && (
@@ -374,6 +411,78 @@ export default function Home() {
           </div>
         )}
       </header>
+
+      {/* Debug Section */}
+      <div className="mb-4 border border-gray-700 rounded-lg overflow-hidden">
+        <button
+          onClick={() => setShowDebug(!showDebug)}
+          className="w-full px-4 py-2 bg-gray-800 hover:bg-gray-750 flex items-center justify-between text-sm"
+        >
+          <span className="font-semibold">Debug</span>
+          {showDebug ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+        </button>
+        {showDebug && (
+          <div className="p-4 bg-gray-800 space-y-3 text-sm">
+            <div>
+              <span className="text-gray-400">Senaste fetch-status: </span>
+              <span className={getStatusColor(fetchStatus)}>{fetchStatus}</span>
+            </div>
+            <div>
+              <span className="text-gray-400">HTTP Status Code: </span>
+              <span className="font-mono">{httpStatus !== null ? httpStatus : 'N/A'}</span>
+            </div>
+            <div>
+              <span className="text-gray-400">Errors: </span>
+              {apiErrors.length > 0 ? (
+                <ul className="list-disc list-inside text-red-400 mt-1">
+                  {apiErrors.map((error, idx) => (
+                    <li key={idx}>{error}</li>
+                  ))}
+                </ul>
+              ) : (
+                <span className="text-green-400">Inga fel</span>
+              )}
+            </div>
+            <div>
+              <span className="text-gray-400">Sources:</span>
+              <div className="mt-1 font-mono text-xs bg-gray-900 p-2 rounded max-h-32 overflow-y-auto">
+                {Object.keys(apiSources).length > 0 ? (
+                  <table className="w-full">
+                    <tbody>
+                      {Object.entries(apiSources).map(([key, source]) => (
+                        <tr key={key} className="border-b border-gray-700">
+                          <td className="py-1 pr-4">{key}:</td>
+                          <td className="py-1">
+                            <span className={source === 'null' ? 'text-red-400' : 'text-green-400'}>
+                              {source}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <span className="text-gray-500">Inga sources tillgängliga</span>
+                )}
+              </div>
+            </div>
+            <div>
+              <button
+                onClick={() => setShowRawJson(!showRawJson)}
+                className="text-gray-400 hover:text-gray-200 flex items-center gap-2"
+              >
+                {showRawJson ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                <span>Raw JSON Payload</span>
+              </button>
+              {showRawJson && rawJsonPayload && (
+                <pre className="mt-2 text-xs bg-gray-900 p-3 rounded overflow-x-auto max-h-64 overflow-y-auto">
+                  {JSON.stringify(rawJsonPayload, null, 2)}
+                </pre>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
 
       <div className="flex justify-center mb-8">
         <Gauge value={score} />
@@ -489,4 +598,3 @@ export default function Home() {
     </div>
   );
 }
-
